@@ -1,0 +1,801 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>地震情報・津波情報</title>
+    <style>
+        /* CSS: スタイルシート (前回の回答と同じ) */
+        body { 
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; 
+            margin: 10px; 
+            background-color: #f8f9fa; 
+            color: #343a40;
+        }
+        h1 { 
+            color: #007bff; 
+            border-bottom: 3px solid #007bff; 
+            padding-bottom: 10px; 
+            margin-bottom: 20px;
+            font-size: 1.5em; 
+        }
+        h2 {
+            color: #dc3545; 
+            border-bottom: 3px solid #dc3545;
+            padding-bottom: 8px;
+            margin-top: 30px; 
+            margin-bottom: 15px;
+            font-size: 1.3em;
+        }
+        .earthquake-item, .tsunami-item { 
+            background-color: #ffffff; 
+            border: 1px solid #e9ecef; 
+            margin-bottom: 10px; 
+            border-radius: 6px; 
+            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.05);
+            overflow: hidden; 
+        }
+        .tsunami-item {
+            border-left: 5px solid #ffc107; 
+            padding: 15px;
+        }
+        .tsunami-content {
+            white-space: pre-wrap; 
+            font-size: 0.9em;
+            line-height: 1.6;
+            color: #212529;
+            background-color: #f8f9fa;
+            padding: 10px;
+            border-radius: 4px;
+        }
+        .tsunami-none {
+            color: #6c757d;
+        }
+
+        /* 地震情報アイテムのスタイル */
+        .subject-wrapper {
+            display: flex; 
+            align-items: center;
+            padding: 10px 15px;
+            background-color: #e9ecef;
+        }
+
+        .toggle-button {
+            flex-grow: 1; 
+            text-align: left;
+            padding: 0; 
+            color: #0056b3;
+            font-weight: bold;
+            font-size: 1em; 
+            border: none;
+            background: none;
+            cursor: pointer;
+            transition: color 0.2s;
+            margin-right: 15px; 
+        }
+        .toggle-button:hover {
+            color: #007bff;
+        }
+        
+        .body-copy-button {
+            flex-shrink: 0;
+            background-color: #28a745; 
+            color: white;
+            border: none;
+            padding: 3px 8px; 
+            border-radius: 4px; 
+            cursor: pointer;
+            font-size: 0.75em; 
+            transition: background-color 0.2s;
+        }
+        .body-copy-button:hover {
+            background-color: #218838;
+        }
+
+        .body-container {
+            display: none; 
+            padding: 15px; 
+            border-top: 1px solid #e9ecef;
+        }
+        
+        .body-text { 
+            white-space: pre-wrap; 
+            font-size: 0.85em; 
+            line-height: 1.5; 
+            color: #495057;
+            padding: 8px; 
+            background-color: #f1f3f5;
+            border-radius: 3px; 
+            margin: 0;
+        }
+        .error {
+            color: #dc3545;
+            font-weight: bold;
+        }
+        
+        /* 通知許可ボタンのスタイル */
+        #notification-setup {
+            padding: 10px;
+            background-color: #ffeb3b; 
+            border: 1px solid #fbc02d;
+            border-radius: 4px;
+            margin-bottom: 15px;
+            text-align: center;
+        }
+        #notification-setup button {
+            background-color: #007bff;
+            color: white;
+            border: none;
+            padding: 8px 15px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-weight: bold;
+        }
+        #notification-status {
+            font-weight: bold;
+            margin-top: 5px;
+        }
+    </style>
+</head>
+<body>
+    <div id="notification-setup">
+        <p>新しい地震・津波情報が来た際に通知を受け取るには、許可が必要です。</p>
+        <button onclick="requestNotificationPermission()">通知を許可する</button>
+        <div id="notification-status">ステータス: 未許可</div>
+    </div>
+    
+    <h1>🌍 地震情報 (P2P Quake API)</h1>
+    <div id="earthquake-list">
+        <p>地震データを読み込み中...</p>
+    </div>
+    
+    <hr>
+    
+    <h2>🌊 津波情報 (気象庁XML)</h2>
+    <div id="tsunami-list">
+        <p>津波データを読み込み中...</p>
+    </div>
+
+    <script>
+        // --- ★定数と通知機能関連関数★ ---
+
+        const LAST_EQ_KEY = 'lastEarthquakeId';
+        const LAST_TSUNAMI_URL_KEY = 'lastTsunamiUrl'; 
+        const NOTIFICATION_INTERVAL_MS = 60000; 
+
+        /**
+         * 通知設定エリア全体を非表示にする
+         */
+        function hideNotificationSetup() {
+            const setupDiv = document.getElementById('notification-setup');
+            if (setupDiv) {
+                setupDiv.style.display = 'none';
+            }
+        }
+
+        /**
+         * 通知許可を要求する
+         */
+        function requestNotificationPermission() {
+            if (!("Notification" in window)) {
+                alert("このブラウザは通知をサポートしていません。");
+                return;
+            }
+            
+            Notification.requestPermission().then(permission => {
+                const statusDiv = document.getElementById('notification-status');
+
+                if (permission === "granted") {
+                    statusDiv.textContent = 'ステータス: 許可済み ✅';
+                    hideNotificationSetup(); // ★許可されたらエリアを非表示★
+                    startPolling(); 
+                } else if (permission === "denied") {
+                    statusDiv.textContent = 'ステータス: 拒否されています ❌';
+                    // 拒否された場合、ボタンは非表示にするが、エリア自体は残す（再設定を促すため）
+                    document.querySelector('#notification-setup button').style.display = 'none';
+                } else {
+                    statusDiv.textContent = 'ステータス: 未許可 (再度ボタンを押してください)';
+                }
+            });
+        }
+        
+        /**
+         * 実際の通知を表示する
+         */
+        function showNotification(title, body) {
+            if (Notification.permission === 'granted') {
+                const notification = new Notification(title, {
+                    body: body,
+                    icon: 'https://www.data.jma.go.jp/favicon.ico' 
+                });
+
+                notification.onclick = function() {
+                    window.focus();
+                };
+            }
+        }
+        
+        /**
+         * ポーリングを開始する（許可された後に呼び出す）
+         */
+        function startPolling() {
+            fetchAndDisplayEarthquakeData(true); 
+            fetchTsunamiXmlData(true); 
+            
+            setInterval(() => {
+                fetchAndDisplayEarthquakeData(true);
+                fetchTsunamiXmlData(true);
+            }, NOTIFICATION_INTERVAL_MS);
+        }
+
+        // --- P2P Quake API 補助関数群 ---
+        
+        const prefOrder = [
+             "北海道","青森県","秋田県","岩手県","宮城県","山形県","福島県",
+             "茨城県","栃木県","群馬県","埼玉県","東京都","千葉県","神奈川県",
+             "山梨県","静岡県","愛知県","岐阜県","福井県","石川県","富山県","長野県","新潟県",
+             "滋賀県","京都府","奈良県","三重県","和歌山県","大阪府","兵庫県",
+             "鳥取県","岡山県","島根県","広島県","山口県","香川県","徳島県","高知県","愛媛県",
+             "福岡県","大分県","宮崎県","鹿児島県","熊本県","佐賀県","長崎県","沖縄県"
+        ];
+
+        function depthToText(depth) {
+            if (depth == null || depth < 0) return "不明";
+            if (depth === 0) return "ごく浅い";
+            return depth + "km";
+        }
+
+        function scaleToText(scale) {
+            if (scale == null || scale < 0) return "不明";
+            const map = {10:'1',20:'2',30:'3',40:'4',45:'5-',50:'5+',55:'6-',60:'6+',70:'7'};
+            return map[scale] || '不明';
+        }
+
+        function compareScale(a, b) {
+            const order = {'1':10,'2':20,'3':30,'4':40,'5-':45,'5+':50,'6-':55,'6+':60,'7':70};
+            return (order[a]||0) - (order[b]||0);
+        }
+
+        function buildTsunamiText(domestic, foreign) {
+            const d = domestic || "Unknown";
+            const f = foreign || "";
+            if (d==="Warning" || d==="Watch") return "津波に関する情報を発表しています。";
+            if (d==="NonEffective") return "津波予報(若干の海面変動)を発表していますが、被害の心配はありません。";
+            if (d==="None") {
+                if (f==="Warning" || f==="Watch") return "この地震による国内での津波の心配はありません。";
+                return "この地震による津波の心配はありません。";
+            }
+            if (d==="Checking") return "この地震による津波の有無を現在調査中です。";
+            if (d==="Unknown") return "この地震による津波の有無は不明です。";
+            return "#Tsunami:Error!";
+        }
+
+        function buildAreaText(points) {
+            if (!points || points.length === 0) return "\n◁震度情報不明▷\n";
+
+            const cityMaxScale = {};
+            points.forEach(p => {
+                const scale = scaleToText(p.scale);
+                const cityMatch = p.addr.match(/(.+?[市区町村])/);
+                const city = cityMatch ? cityMatch[1] : p.addr;
+                const key = `${p.pref}:${city}`;
+                if (!cityMaxScale[key] || compareScale(scale, cityMaxScale[key]) > 0) {
+                    cityMaxScale[key] = scale;
+                }
+            });
+
+            const grouped = {};
+            Object.keys(cityMaxScale).forEach(k => {
+                const [pref, city] = k.split(':');
+                const scale = cityMaxScale[k];
+                if (!grouped[scale]) grouped[scale] = {};
+                if (!grouped[scale][pref]) grouped[scale][pref] = [];
+                grouped[scale][pref].push(city);
+            });
+
+            let text = "";
+            Object.keys(grouped)
+                .sort((a, b) => compareScale(b, a))
+                .forEach(scale => {
+                    text += `\n◁震度${scale}▷\n`;
+                    prefOrder.forEach(pref => {
+                        if (grouped[scale][pref]) {
+                            const cities = grouped[scale][pref].sort().join("、");
+                            text += `［${pref}］\n${cities}\n`;
+                        }
+                    });
+                });
+
+            return text.trim();
+        }
+        
+        function buildEarthquakeBody(latest) {
+            const eq = latest.earthquake;
+            const h = eq.hypocenter; 
+
+            const place = h?.name || "(発生地点不明)";
+            const maxScale = scaleToText(eq.maxScale);
+            
+            const magnitude = (h?.magnitude != null && h.magnitude >= 0) ? h.magnitude.toFixed(1) : "不明";
+            
+            const depth = depthToText(h?.depth); 
+
+            const tsunamiText = buildTsunamiText(eq.domesticTsunami, eq.foreignTsunami);
+            const lfeText = (latest.lfeClass != null && latest.lfeClass >= 0) ? `\nまた、この地震について長周期地震動階級${latest.lfeClass}を観測しています` : "";
+            const commentText = (latest.comments && latest.comments.freeFormComment) ? `\n備考：${latest.comments.freeFormComment.trim()}` : "";
+            const intensityInfo = (latest.points && latest.points.length > 0) ? buildAreaText(latest.points) : "\n◁震度情報不明▷";
+            
+            const formattedTime = new Date(eq.time).toLocaleString('ja-JP', {
+                year: 'numeric', month: '2-digit', day: '2-digit',
+                hour: '2-digit', minute: '2-digit'
+            });
+
+            switch(latest.issue?.type) {
+                case "ScalePrompt":
+                    return `《震度速報》
+${formattedTime}
+最大震度 ${maxScale}
+${tsunamiText}
+
+◆各地の震度(速報値)◆
+${intensityInfo}`;
+
+                case "Destination":
+                    return `《震源速報》
+${formattedTime}
+震源地 ${place}
+マグニチュード ${magnitude}
+深さ ${depth}
+${tsunamiText}`;
+
+                case "DetailScale":
+                    return `《地震情報》
+${formattedTime}
+震源地 ${place}
+最大震度 ${maxScale}
+マグニチュード ${magnitude}
+深さ ${depth}
+${tsunamiText}${lfeText}${commentText}
+
+◆各地の震度◆
+${intensityInfo}`;
+
+                case "Foreign":
+                    return `《遠地地震情報》
+${formattedTime}
+震源地 ${place}
+最大震度 ${maxScale}
+マグニチュード ${magnitude}
+深さ ${depth}
+${tsunamiText}
+
+◆各地の震度◆
+${intensityInfo}`;
+
+                default:
+                    return `《地震情報》
+${formattedTime}
+震源地 ${place}
+最大震度 ${maxScale}
+マグニチュード ${magnitude}
+深さ ${depth}
+${tsunamiText}${lfeText}${commentText}
+
+◆各地の震度◆
+${intensityInfo}`;
+            }
+        }
+        
+        function copyText(targetId, buttonElement) {
+            const textElement = document.getElementById(targetId);
+            if (!textElement) return;
+
+            const textToCopy = textElement.textContent || textElement.innerText;
+            
+            navigator.clipboard.writeText(textToCopy.trim()).then(() => {
+                const originalText = buttonElement.textContent;
+                const successColor = '#007bff';
+                const originalColor = '#28a745';
+                
+                buttonElement.textContent = '完了! ✅';
+                buttonElement.style.backgroundColor = successColor;
+                
+                setTimeout(() => {
+                    buttonElement.textContent = originalText;
+                    buttonElement.style.backgroundColor = originalColor;
+                }, 1500);
+            }).catch(err => {
+                console.error('コピー失敗:', err);
+                alert('コピーに失敗しました。ブラウザが対応していないか、許可されていません。');
+            });
+        }
+        
+        function toggleBody(button) {
+            const bodyContainer = button.closest('.subject-wrapper').nextElementSibling;
+            
+            if (bodyContainer && bodyContainer.classList.contains('body-container')) {
+                const isHidden = bodyContainer.style.display === 'none' || bodyContainer.style.display === '';
+                bodyContainer.style.display = isHidden ? 'block' : 'none';
+            }
+        }
+
+
+        // --- 地震情報取得＆表示関数 ---
+        async function fetchAndDisplayEarthquakeData(checkNotification = false) {
+            const url = "https://api.p2pquake.net/v2/history?codes=551&limit=7";
+            const listContainer = document.getElementById('earthquake-list');
+
+            try {
+                const response = await fetch(url);
+                if (!response.ok) {
+                    throw new Error(`APIアクセスエラー: ${response.status}`);
+                }
+                const data = await response.json();
+
+                if (!data || data.length === 0) {
+                    if (!checkNotification) {
+                        listContainer.innerHTML = '<p>表示できる地震情報はありません。</p>';
+                    }
+                    return;
+                }
+                
+                const latestItem = data[0];
+                const newLatestId = `${latestItem.id}_${latestItem.issue?.type}`;
+                const storedLatestId = localStorage.getItem(LAST_EQ_KEY);
+                
+                if (checkNotification && storedLatestId && storedLatestId !== newLatestId) {
+                    const maxScaleText = scaleToText(latestItem.earthquake.maxScale);
+                    const magnitudeText = (latestItem.earthquake.hypocenter?.magnitude != null && latestItem.earthquake.hypocenter.magnitude >= 0) ? latestItem.earthquake.hypocenter.magnitude.toFixed(1) : "不明";
+                    const title = `🚨 新しい地震情報 (震度 ${maxScaleText})`;
+                    const body = `${latestItem.earthquake.hypocenter?.name || "不明"} / M${magnitudeText}`;
+                    
+                    showNotification(title, body);
+                }
+                
+                localStorage.setItem(LAST_EQ_KEY, newLatestId);
+
+                if (!checkNotification || listContainer.innerHTML.includes('loading') || listContainer.innerHTML.includes('error')) {
+                     listContainer.innerHTML = data.slice(0, 7).map((item, index) => {
+                        const body = buildEarthquakeBody(item);
+                        const d = item.earthquake.domesticTsunami;
+                        const f = item.earthquake.foreignTsunami;
+                        const tsunamiFlag = (() => {
+                            switch (d) {
+                                case "None": return (f === "Warning") ? "/FT" : ""; 
+                                case "Watch": return "/DT"; 
+                                case "NonEffective": return "/DLT"; 
+                                case "Checking": return "/CT"; 
+                                case "Unknown": return "/UT"; 
+                                case null:
+                                case undefined:
+                                case "": return "/E!T";
+                                default: return "/E!T";
+                            }
+                        })();
+
+                        const maxScaleText = scaleToText(item.earthquake.maxScale);
+                        const magnitudeText = (item.earthquake.hypocenter?.magnitude != null && item.earthquake.hypocenter.magnitude >= 0) ? item.earthquake.hypocenter.magnitude.toFixed(1) : "不明";
+                        const subject = `[EQ]${item.earthquake.hypocenter?.name || "不明"}/${maxScaleText}/M${magnitudeText}${tsunamiFlag}`;
+                        const copyIdBody = `eq-body-${index}`; 
+
+                        return `
+                            <div class="earthquake-item">
+                                <div class="subject-wrapper">
+                                    <button class="toggle-button" onclick="toggleBody(this)">
+                                        ${subject}
+                                    </button>
+                                    <button class="body-copy-button" onclick="copyText('${copyIdBody}', this)">本文コピー</button>
+                                </div>
+                                <div class="body-container">
+                                    <pre class="body-text" id="${copyIdBody}">${body}</pre>
+                                </div>
+                            </div>
+                        `;
+                    }).join('');
+                }
+
+
+            } catch (error) {
+                console.error("地震データ取得エラー:", error);
+                if (!checkNotification) {
+                    listContainer.innerHTML = `<p class="error">地震データの取得中にエラーが発生しました: ${error.message}</p>`;
+                }
+            }
+        }
+        
+        // --- JMA XML 津波情報取得＆表示関数群 ---
+        
+        const NS_ATOM = 'http://www.w3.org/2005/Atom';
+        const NS_INFO_BASIS = 'http://xml.kishou.go.jp/jmaxml1/informationBasis1/';
+        const NS_BODY_SEISMOLOGY = 'http://xml.kishou.go.jp/jmaxml1/body/seismology1/';
+        const NS_ELEMENT_BASIS = 'http://xml.kishou.go.jp/jmaxml1/elementBasis1/';
+        
+        const codeLevelMap = {
+            '53': '🟪', '52': '🟪', '51': '🟥', '62': '🟨', '71': '🟦', '72': '🟦', '73': '🟦'
+        };
+        const levelPriority = { '🟪': 4, '🟥': 3, '🟨': 2, '🟦': 1 };
+
+        function getElementByTagNameNS(parentElement, tagName, nsUri) {
+            if (!parentElement) return null;
+            return parentElement.getElementsByTagNameNS(nsUri, tagName)[0];
+        }
+
+        function getElementTextNS(parentElement, tagName, nsUri) {
+            const element = getElementByTagNameNS(parentElement, tagName, nsUri);
+            return element ? element.textContent.trim() : null;
+        }
+        
+        function formatTimeTsunami(isoTime, includeMonth = false) {
+            if (!isoTime) return '';
+            try {
+                const date = new Date(isoTime);
+                const dd = ('0' + date.getDate()).slice(-2);
+                const hh = ('0' + date.getHours()).slice(-2);
+                const min = ('0' + date.getMinutes()).slice(-2);
+                if (includeMonth) {
+                    const mm = ('0' + (date.getMonth() + 1)).slice(-2);
+                    return `${mm}/${dd} ${hh}:${min}`;
+                }
+                return `${dd}日${hh}:${min}`;
+            } catch (e) {
+                return '日時不明';
+            }
+        }
+        
+        function buildTsunamiMessage(root, isVTSE51) {
+            const head = root.getElementsByTagNameNS(NS_INFO_BASIS, 'Head')[0];
+            const reportTimeISO = getElementTextNS(head, 'ReportDateTime', NS_INFO_BASIS);
+            const reportTimeFormatted = formatTimeTsunami(reportTimeISO);
+            const headlineText = getElementTextNS(head?.getElementsByTagNameNS(NS_INFO_BASIS, 'Headline')[0], 'Text', NS_INFO_BASIS) || '';
+            const validTimeISO = getElementTextNS(head, 'ValidDateTime', NS_INFO_BASIS);
+            let validTimeFormatted = '';
+            if (validTimeISO) {
+                validTimeFormatted = `\nこの津波予報は、${formatTimeTsunami(validTimeISO)}まで有効です。`;
+            }
+            const tsunami = root.getElementsByTagNameNS(NS_BODY_SEISMOLOGY, 'Tsunami')[0];
+            if (!tsunami) return '津波情報がXMLに含まれていません。';
+            const items = Array.from(tsunami.getElementsByTagNameNS(NS_BODY_SEISMOLOGY, 'Item'));
+            let template = '';
+            
+            if (!isVTSE51) {
+                let maxLevel = '🟦';
+                const alerts = {};
+                items.forEach(item => {
+                    const areaName = getElementTextNS(item.getElementsByTagNameNS(NS_BODY_SEISMOLOGY, 'Area')[0], 'Name', NS_BODY_SEISMOLOGY) || '不明な地域';
+                    const category = item.getElementsByTagNameNS(NS_BODY_SEISMOLOGY, 'Category')[0];
+                    const kindCode = getElementTextNS(category?.getElementsByTagNameNS(NS_BODY_SEISMOLOGY, 'Kind')[0], 'Code', NS_BODY_SEISMOLOGY);
+                    const levelMark = codeLevelMap[kindCode] || '🟦';
+                    if (levelPriority[levelMark] > levelPriority[maxLevel]) maxLevel = levelMark;
+                    if (!alerts[levelMark]) alerts[levelMark] = [];
+                    alerts[levelMark].push(areaName);
+                });
+
+                const maxLevelTextMap = {
+                    '🟪': '大津波警報を発表しています。ただちに高い場所に避難してください。',
+                    '🟥': '津波警報を発表しています。ただちに高い場所に避難してください。',
+                    '🟨': '津波注意報を発表しています。ただちに危険な場所から離れ、安全な場所に避難してください。',
+                    '🟦': '津波予報（若干の海面変動）を発表中です。海や川から離れ、危険な場所には近づかないでください。'
+                };
+
+                template += `《津波に関する情報》\n${reportTimeFormatted}　気象庁発表\n\n${maxLevelTextMap[maxLevel]}${validTimeFormatted}\n`;
+                for (const level in alerts) {
+                    if (alerts[level] && alerts[level].length > 0) {
+                        template += `${level}\n${alerts[level].join('　')}\n`;
+                    }
+                }
+            } else {
+                template += `《津波到達予想時刻》\n${reportTimeFormatted}　気象庁発表\n\n${headlineText}${validTimeFormatted}\n`;
+
+                const observation = tsunami.getElementsByTagNameNS(NS_BODY_SEISMOLOGY, 'Observation')[0];
+                if (observation) {
+                    template += `\n《これまでの最大波の高さ》\n＊　＊　＊\n`;
+                    const obsItems = Array.from(observation.getElementsByTagNameNS(NS_BODY_SEISMOLOGY, 'Item'));
+                    obsItems.forEach(item => {
+                        const areaName = getElementTextNS(item.getElementsByTagNameNS(NS_BODY_SEISMOLOGY, 'Area')[0], 'Name', NS_BODY_SEISMOLOGY) || '';
+                        template += `${areaName}\n`;
+                        const stations = Array.from(item.getElementsByTagNameNS(NS_BODY_SEISMOLOGY, 'Station'));
+                        stations.forEach(station => {
+                            const stationName = getElementTextNS(station, 'Name', NS_BODY_SEISMOLOGY) || '';
+                            const maxHeight = station.getElementsByTagNameNS(NS_BODY_SEISMOLOGY, 'MaxHeight')[0];
+                            const tsunamiHeight = maxHeight?.getElementsByTagNameNS(NS_ELEMENT_BASIS, 'TsunamiHeight')[0];
+                            
+                            let heightText;
+                            if (tsunamiHeight) {
+                                const description = tsunamiHeight.getAttribute('description');
+                                heightText = description || (tsunamiHeight.textContent.trim() + 'm');
+                            } else {
+                                heightText = getElementTextNS(maxHeight, 'Condition', NS_BODY_SEISMOLOGY) || '不明';
+                            }
+                            template += `　[${stationName}]${heightText}\n`;
+                        });
+                    });
+                    template += `\n`;
+                }
+                template += `\n《津波到達予想》\n`;
+                items.forEach(item => {
+                    const areaName = getElementTextNS(item.getElementsByTagNameNS(NS_BODY_SEISMOLOGY, 'Area')[0], 'Name', NS_BODY_SEISMOLOGY) || '';
+                    const kindCode = getElementTextNS(item.getElementsByTagNameNS(NS_BODY_SEISMOLOGY, 'Kind')[0], 'Code', NS_BODY_SEISMOLOGY) || '';
+                    const levelMark = codeLevelMap[kindCode] || '🟦';
+
+                    let heightText = '';
+                    const maxHeightElem = item.getElementsByTagNameNS(NS_BODY_SEISMOLOGY, 'MaxHeight')[0];
+                    if (maxHeightElem) {
+                        const tsunamiHeightElem = maxHeightElem.getElementsByTagNameNS(NS_ELEMENT_BASIS, 'TsunamiHeight')[0];
+                        if (tsunamiHeightElem) {
+                            heightText = tsunamiHeightElem.textContent.trim();
+                            if (heightText === 'NaN') {
+                                heightText = tsunamiHeightElem.getAttribute('description') || '不明';
+                            } else {
+                                heightText += 'm';
+                            }
+                        } else {
+                            if (levelMark === '🟪' || levelMark === '🟥') heightText = '不明';
+                            else if (levelMark === '🟨') heightText = '1m';
+                            else heightText = '0.2m';
+                        }
+                    } else {
+                        if (levelMark === '🟪' || levelMark === '🟥') heightText = '不明';
+                        else if (levelMark === '🟨') heightText = '1m';
+                        else heightText = '0.2m';
+                    }
+
+                    let arrivalText = '';
+                    const firstHeight = item.getElementsByTagNameNS(NS_BODY_SEISMOLOGY, 'FirstHeight')[0];
+                    if (firstHeight) {
+                        const arrivalISO = getElementTextNS(firstHeight, 'ArrivalTime', NS_BODY_SEISMOLOGY);
+                        if (arrivalISO) {
+                            arrivalText = formatTimeTsunami(arrivalISO);
+                        } else {
+                            arrivalText = getElementTextNS(firstHeight, 'Condition', NS_BODY_SEISMOLOGY) || '不明';
+                        }
+                    }
+
+                    template += `\n${levelMark}${areaName}\n　▼高さ:${heightText}\n`;
+                    if (arrivalText) template += `　▼到達予想:${arrivalText}\n`;
+
+                    const stations = Array.from(item.getElementsByTagNameNS(NS_BODY_SEISMOLOGY, 'Station'));
+                    stations.forEach(station => {
+                        const stationName = getElementTextNS(station, 'Name', NS_BODY_SEISMOLOGY);
+                        const highTideISO = getElementTextNS(station, 'HighTideDateTime', NS_BODY_SEISMOLOGY);
+                        if (stationName && highTideISO) {
+                            template += `　[${stationName}]\n　　満潮時刻 ${formatTimeTsunami(highTideISO)}\n`;
+                        }
+                    });
+                });
+            }
+
+            const eq = root.getElementsByTagNameNS(NS_BODY_SEISMOLOGY, 'Earthquake')[0];
+            if (eq) {
+                const eqTimeISO = getElementTextNS(eq, 'OriginTime', NS_BODY_SEISMOLOGY);
+                const eqTimeFormatted = formatTimeTsunami(eqTimeISO, true); 
+
+                const hypocenter = eq.getElementsByTagNameNS(NS_BODY_SEISMOLOGY, 'Hypocenter')[0]?.getElementsByTagNameNS(NS_BODY_SEISMOLOGY, 'Area')[0];
+                const eqPlace = getElementTextNS(hypocenter, 'Name', NS_BODY_SEISMOLOGY) || '';
+
+                let eqMag = getElementTextNS(eq, 'Magnitude', NS_ELEMENT_BASIS);
+                if (eqMag === 'NaN') {
+                    const magElem = getElementByTagNameNS(eq, 'Magnitude', NS_ELEMENT_BASIS);
+                    eqMag = magElem ? magElem.getAttribute('description') || '不明' : '不明';
+                } else if (eqMag) {
+                    eqMag = 'M' + eqMag;
+                } else {
+                    eqMag = '不明';
+                }
+
+                template += `
+《震源要素の情報》
+　発生日時:${eqTimeFormatted}
+　震源地:${eqPlace}
+　${eqMag}`;
+            }
+
+            return template;
+        }
+        
+        /**
+         * 津波情報（VTSE41/VTSE51）を取得し、表示する
+         */
+        async function fetchTsunamiXmlData(checkNotification = false) {
+            const FEED_URL = "https://www.data.jma.go.jp/developer/xml/feed/eqvol.xml";
+            const listContainer = document.getElementById('tsunami-list');
+            
+            try {
+                const feedResponse = await fetch(FEED_URL);
+                if (!feedResponse.ok) throw new Error("フィード取得エラー");
+                const feedXmlText = await feedResponse.text();
+                const parser = new DOMParser();
+                const feedDoc = parser.parseFromString(feedXmlText, "application/xml");
+                
+                const entries = Array.from(feedDoc.getElementsByTagNameNS(NS_ATOM, 'entry'));
+                let targetUrl = null;
+                
+                for (const entry of entries) {
+                    const link = getElementByTagNameNS(entry, 'link', NS_ATOM);
+                    const url = link?.getAttribute('href');
+                    if (url && (url.includes("VTSE51") || url.includes("VTSE41"))) {
+                        if (url.includes("VTSE51")) {
+                            targetUrl = url;
+                            break; 
+                        }
+                        if (!targetUrl && url.includes("VTSE41")) {
+                             targetUrl = url;
+                        }
+                    }
+                }
+
+                const storedTsunamiUrl = localStorage.getItem(LAST_TSUNAMI_URL_KEY);
+                let shouldNotify = false;
+
+                if (!targetUrl) {
+                    if (checkNotification && storedTsunamiUrl && storedTsunamiUrl !== 'none') {
+                        localStorage.setItem(LAST_TSUNAMI_URL_KEY, 'none');
+                    }
+                    listContainer.innerHTML = '<p class="tsunami-none">現在、津波に関する最新の発表情報はありません。</p>';
+                    return;
+                }
+                
+                if (checkNotification && storedTsunamiUrl && storedTsunamiUrl !== targetUrl) {
+                    shouldNotify = true;
+                }
+                localStorage.setItem(LAST_TSUNAMI_URL_KEY, targetUrl);
+
+
+                const xmlResponse = await fetch(targetUrl);
+                if (!xmlResponse.ok) throw new Error("津波XML取得エラー");
+                const xmlText = await xmlResponse.text();
+                const doc = parser.parseFromString(xmlText, "application/xml");
+                const root = doc.documentElement;
+                
+                if (shouldNotify) {
+                    const head = root.getElementsByTagNameNS(NS_INFO_BASIS, 'Head')[0];
+                    const headlineText = getElementTextNS(head?.getElementsByTagNameNS(NS_INFO_BASIS, 'Headline')[0], 'Text', NS_INFO_BASIS) || '津波情報が更新されました。';
+                    showNotification('🚨 津波情報更新', headlineText);
+                }
+                
+                const htmlContent = buildTsunamiMessage(root, targetUrl.includes("VTSE51"));
+                
+                listContainer.innerHTML = `
+                    <div class="tsunami-item">
+                        <pre class="tsunami-content">${htmlContent}</pre>
+                    </div>
+                `;
+
+            } catch (error) {
+                console.error("津波データ取得エラー:", error);
+                if (!checkNotification) {
+                     listContainer.innerHTML = `<p class="error">津波データの取得中にエラーが発生しました: ${error.message}</p>`;
+                }
+            }
+        }
+        
+        // --- ページの読み込み完了時の処理 ---
+        document.addEventListener('DOMContentLoaded', () => {
+            const statusDiv = document.getElementById('notification-status');
+            const button = document.querySelector('#notification-setup button');
+
+            if ("Notification" in window) {
+                if (Notification.permission === "granted") {
+                    statusDiv.textContent = 'ステータス: 許可済み ✅';
+                    hideNotificationSetup(); // ★許可済みなら非表示★
+                    startPolling();
+                } else if (Notification.permission === "denied") {
+                    statusDiv.textContent = 'ステータス: 拒否されています ❌';
+                    button.style.display = 'none';
+                    fetchAndDisplayEarthquakeData(false);
+                    fetchTsunamiXmlData(false);
+                } else {
+                    statusDiv.textContent = 'ステータス: 未許可';
+                    button.style.display = 'inline-block';
+                    fetchAndDisplayEarthquakeData(false);
+                    fetchTsunamiXmlData(false);
+                }
+            } else {
+                 document.getElementById('notification-setup').innerHTML = '<p>お使いのブラウザは通知をサポートしていません。</p>';
+                 fetchAndDisplayEarthquakeData(false);
+                 fetchTsunamiXmlData(false);
+            }
+        });
+        
+    </script>
+</body>
+</html>
